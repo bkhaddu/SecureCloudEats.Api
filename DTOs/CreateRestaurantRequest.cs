@@ -10,6 +10,9 @@ public class CreateRestaurantRequest
     [Required, MaxLength(250)]
     public string Address { get; set; } = string.Empty;
 
+    [MaxLength(500)]
+    public string? ImageUrl { get; set; }
+
     public decimal Latitude { get; set; }
 
     public decimal Longitude { get; set; }
