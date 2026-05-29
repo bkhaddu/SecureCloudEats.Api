@@ -24,12 +24,14 @@ public class RestaurantsController : ControllerBase
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
 
-        var query = _context.Restaurants.Where(x => x.IsActive);
+        var query = _context.Restaurants
+            .AsNoTracking()
+            .Where(x => x.IsActive);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var term = search.Trim().ToLower();
-            query = query.Where(x => x.Name.ToLower().Contains(term) || x.Address.ToLower().Contains(term));
+            var term = $"%{search.Trim()}%";
+            query = query.Where(x => EF.Functions.Like(x.Name, term) || EF.Functions.Like(x.Address, term));
         }
 
         var total = await query.CountAsync();
@@ -42,6 +44,7 @@ public class RestaurantsController : ControllerBase
                 x.Id,
                 x.Name,
                 x.Address,
+                x.ImageUrl,
                 x.Latitude,
                 x.Longitude
             })
@@ -58,6 +61,7 @@ public class RestaurantsController : ControllerBase
         {
             Name = request.Name.Trim(),
             Address = request.Address.Trim(),
+            ImageUrl = string.IsNullOrWhiteSpace(request.ImageUrl) ? null : request.ImageUrl.Trim(),
             Latitude = request.Latitude,
             Longitude = request.Longitude
         };
@@ -70,7 +74,7 @@ public class RestaurantsController : ControllerBase
 
     [Authorize(Roles = "Admin")]
     [HttpPut("{id:int}")]
-    public async Task<IActionResult> UpdateRestaurant(int id, CreateRestaurantRequest request)
+    public async Task<IActionResult> UpdateRestaurant(int id, UpdateRestaurantRequest request)
     {
         var restaurant = await _context.Restaurants.FirstOrDefaultAsync(x => x.Id == id);
         if (restaurant == null)
@@ -80,8 +84,57 @@ public class RestaurantsController : ControllerBase
 
         restaurant.Name = request.Name.Trim();
         restaurant.Address = request.Address.Trim();
+        restaurant.ImageUrl = string.IsNullOrWhiteSpace(request.ImageUrl) ? null : request.ImageUrl.Trim();
         restaurant.Latitude = request.Latitude;
         restaurant.Longitude = request.Longitude;
+        if (request.IsActive.HasValue)
+        {
+            restaurant.IsActive = request.IsActive.Value;
+        }
+
+        await _context.SaveChangesAsync();
+        return Ok(restaurant);
+    }
+
+    [Authorize(Roles = "Admin")]
+    [HttpPatch("{id:int}")]
+    public async Task<IActionResult> PatchRestaurant(int id, PatchRestaurantRequest request)
+    {
+        var restaurant = await _context.Restaurants.FirstOrDefaultAsync(x => x.Id == id);
+        if (restaurant == null)
+        {
+            return NotFound("Restaurant not found.");
+        }
+
+        if (request.Name is not null)
+        {
+            restaurant.Name = request.Name.Trim();
+        }
+
+        if (request.Address is not null)
+        {
+            restaurant.Address = request.Address.Trim();
+        }
+
+        if (request.ImageUrl is not null)
+        {
+            restaurant.ImageUrl = string.IsNullOrWhiteSpace(request.ImageUrl) ? null : request.ImageUrl.Trim();
+        }
+
+        if (request.Latitude.HasValue)
+        {
+            restaurant.Latitude = request.Latitude.Value;
+        }
+
+        if (request.Longitude.HasValue)
+        {
+            restaurant.Longitude = request.Longitude.Value;
+        }
+
+        if (request.IsActive.HasValue)
+        {
+            restaurant.IsActive = request.IsActive.Value;
+        }
 
         await _context.SaveChangesAsync();
         return Ok(restaurant);

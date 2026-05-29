@@ -1,138 +1,188 @@
 using System.Text;
-using Azure.Identity;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
-using System.Threading.RateLimiting;
 using SecureCloudEats.Api.Data;
 using SecureCloudEats.Api.Services;
 using SecureCloudEats.Api.Services.Interfaces;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Azure Key Vault support for production
-var keyVaultUri = builder.Configuration["KeyVault:Uri"];
+// ===============================
+// Database
+// ===============================
+var connectionString =
+    builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? builder.Configuration["SQLAZURECONNSTR_DefaultConnection"];
 
-if (!string.IsNullOrWhiteSpace(keyVaultUri))
+if (string.IsNullOrWhiteSpace(connectionString))
 {
-    builder.Configuration.AddAzureKeyVault(
-        new Uri(keyVaultUri),
-        new DefaultAzureCredential()
-    );
+    throw new InvalidOperationException(
+        "Database connection string is missing. Configure ConnectionStrings:DefaultConnection (or SQLAZURECONNSTR_DefaultConnection in Azure App Service).");
 }
 
-// Controllers
-builder.Services.AddControllers();
-
-// Database
 builder.Services.AddDbContext<AppDbContext>(options =>
 {
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection"));
+    options.UseSqlServer(connectionString);
 });
 
-// Services
+// ===============================
+// Controllers
+// ===============================
+builder.Services.AddControllers();
 builder.Services.AddScoped<IJwtService, JwtService>();
 builder.Services.AddHttpClient<IRazorpayService, RazorpayService>();
-builder.Services.AddRateLimiter(options =>
-{
-    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddPolicy("AuthPolicy", context =>
-        RateLimitPartition.GetFixedWindowLimiter(
-            partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-            factory: _ => new FixedWindowRateLimiterOptions
-            {
-                PermitLimit = 10,
-                Window = TimeSpan.FromMinutes(1),
-                QueueLimit = 0
-            }));
-});
 
-// CORS
+// ===============================
+// CORS for Angular frontend
+// ===============================
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("FrontendPolicy", policy =>
     {
+        var allowedOriginsFromArray = builder.Configuration
+            .GetSection("AllowedOrigins")
+            .Get<string[]>();
+
+        var allowedOriginsFromString = builder.Configuration["AllowedOrigins"];
+        var parsedOrigins = (allowedOriginsFromString ?? string.Empty)
+            .Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        var allowedOrigins = (allowedOriginsFromArray ?? Array.Empty<string>())
+            .Concat(parsedOrigins)
+            .Where(origin => !string.IsNullOrWhiteSpace(origin))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        if (allowedOrigins.Length > 0)
+        {
+            policy.WithOrigins(allowedOrigins)
+                .AllowAnyHeader()
+                .AllowAnyMethod();
+            return;
+        }
+
         policy.WithOrigins(
                 "http://localhost:4200",
-                "http://127.0.0.1:4200"
+                "https://localhost:4200",
+                "https://orange-sand-0f422aa00.7.azurestaticapps.net",
+                "https://lively-water-0741b2500.7.azurestaticapps.net"
             )
             .AllowAnyHeader()
             .AllowAnyMethod();
     });
 });
+
+// ===============================
 // JWT Authentication
+// ===============================
 var jwtKey = builder.Configuration["Jwt:Key"];
+var jwtIssuer = builder.Configuration["Jwt:Issuer"];
+var jwtAudience = builder.Configuration["Jwt:Audience"];
 
-if (string.IsNullOrWhiteSpace(jwtKey))
+if (string.IsNullOrWhiteSpace(jwtKey) || string.IsNullOrWhiteSpace(jwtIssuer) || string.IsNullOrWhiteSpace(jwtAudience))
 {
-    throw new InvalidOperationException(
-        "JWT key is missing. Set Jwt:Key via User Secrets, environment variables, or Key Vault."
-    );
+    throw new Exception("JWT config missing. Add Jwt:Key, Jwt:Issuer, and Jwt:Audience in appsettings or Azure App Settings.");
 }
 
-if (Encoding.UTF8.GetByteCount(jwtKey) < 32)
-{
-    throw new InvalidOperationException(
-        "JWT key is too short. Use at least 32 bytes for Jwt:Key."
-    );
-}
+var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey));
 
-builder.Services
-    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddJwtBearer(options =>
+builder.Services.AddAuthentication(options =>
+{
+    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
+    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
+})
+.AddJwtBearer(options =>
+{
+    options.RequireHttpsMetadata = !builder.Environment.IsDevelopment();
+    options.SaveToken = true;
+
+    options.TokenValidationParameters = new TokenValidationParameters
     {
-        options.RequireHttpsMetadata = true;
-        options.SaveToken = false;
+        ValidateIssuerSigningKey = true,
+        IssuerSigningKey = key,
 
-        options.TokenValidationParameters = new TokenValidationParameters
-        {
-            ValidateIssuer = true,
-            ValidateAudience = true,
-            ValidateIssuerSigningKey = true,
-            ValidateLifetime = true,
+        ValidateIssuer = true,
+        ValidIssuer = jwtIssuer,
+        ValidateAudience = true,
+        ValidAudience = jwtAudience,
 
-            ValidIssuer = builder.Configuration["Jwt:Issuer"],
-            ValidAudience = builder.Configuration["Jwt:Audience"],
-
-            IssuerSigningKey = new SymmetricSecurityKey(
-                Encoding.UTF8.GetBytes(jwtKey)
-            ),
-
-            ClockSkew = TimeSpan.FromMinutes(1)
-        };
-    });
+        ValidateLifetime = true,
+        ClockSkew = TimeSpan.Zero
+    };
+});
 
 builder.Services.AddAuthorization();
+builder.Services.AddRateLimiter(options =>
+{
+    options.AddPolicy("AuthPolicy", _ =>
+        RateLimitPartition.GetFixedWindowLimiter("AuthPolicy", _ => new FixedWindowRateLimiterOptions
+    {
+            PermitLimit = 5,
+            Window = TimeSpan.FromMinutes(1),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0
+        }));
+});
 
-// Simple Swagger Fix
+// ===============================
+// Swagger
+// ===============================
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
 var app = builder.Build();
+var swaggerEnabled = builder.Configuration.GetValue<bool>("Swagger:Enabled");
 
-// Auto migration and seed data
+// ===============================
+// Auto Migration + Database Seeding
+// ===============================
 using (var scope = app.Services.CreateScope())
 {
-    var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    var services = scope.ServiceProvider;
+    var runMigrationsOnStartup = builder.Configuration.GetValue<bool>("Database:RunMigrationsOnStartup");
+    var runSeedOnStartup = builder.Configuration.GetValue<bool>("Database:RunSeedOnStartup");
 
-    await context.Database.MigrateAsync();
+    try
+    {
+        var context = services.GetRequiredService<AppDbContext>();
 
-    await DbSeeder.SeedAsync(context, builder.Configuration);
+        if (runMigrationsOnStartup)
+        {
+            await context.Database.MigrateAsync();
+        }
+
+        if (runSeedOnStartup)
+        {
+            await DbSeeder.SeedAsync(context, builder.Configuration);
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"Database migration/seeding failed: {ex.Message}");
+        // Keep app booting in Azure; endpoint-level issues can be diagnosed without total startup failure.
+    }
 }
 
-if (app.Environment.IsDevelopment())
+// ===============================
+// Middleware Pipeline
+// ===============================
+
+if (app.Environment.IsDevelopment() || swaggerEnabled)
 {
     app.UseSwagger();
     app.UseSwaggerUI();
 }
+
+app.UseHsts();
+
 app.UseHttpsRedirection();
 
-// Comment this for local HTTP testing
-// app.UseHttpsRedirection();
-
 app.UseCors("FrontendPolicy");
-app.UseRateLimiter();
 
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 

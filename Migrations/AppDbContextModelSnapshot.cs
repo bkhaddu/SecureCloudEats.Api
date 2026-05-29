@@ -140,7 +140,7 @@ namespace SecureCloudEats.Api.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("RestaurantId");
+                    b.HasIndex("RestaurantId", "IsAvailable", "Name");
 
                     b.ToTable("FoodItems");
                 });
@@ -214,9 +214,13 @@ namespace SecureCloudEats.Api.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("RazorpayPaymentId")
+                        .IsUnique()
+                        .HasFilter("[RazorpayPaymentId] IS NOT NULL");
+
                     b.HasIndex("RestaurantId");
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "CreatedAtUtc");
 
                     b.ToTable("Orders");
                 });
@@ -298,6 +302,10 @@ namespace SecureCloudEats.Api.Migrations
                         .HasMaxLength(250)
                         .HasColumnType("nvarchar(250)");
 
+                    b.Property<string>("ImageUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("bit");
 
@@ -313,6 +321,8 @@ namespace SecureCloudEats.Api.Migrations
                         .HasColumnType("nvarchar(150)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("IsActive", "Name");
 
                     b.ToTable("Restaurants");
                 });

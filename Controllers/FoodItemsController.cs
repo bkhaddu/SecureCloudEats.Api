@@ -18,22 +18,48 @@ public class FoodItemsController : ControllerBase
         _context = context;
     }
 
+    [HttpGet("featured")]
+    public async Task<IActionResult> GetFeatured([FromQuery] int limit = 12)
+    {
+        limit = Math.Clamp(limit, 1, 50);
+
+        var items = await _context.FoodItems
+            .AsNoTracking()
+            .Where(x => x.IsAvailable && x.Restaurant != null && x.Restaurant.IsActive)
+            .OrderBy(x => x.Id)
+            .Take(limit)
+            .Select(x => new
+            {
+                x.Id,
+                x.RestaurantId,
+                restaurantName = x.Restaurant!.Name,
+                x.Name,
+                x.Category,
+                x.Price,
+                x.ImageUrl
+            })
+            .ToListAsync();
+
+        return Ok(items);
+    }
+
     [HttpGet("restaurant/{restaurantId:int}")]
     public async Task<IActionResult> GetByRestaurant(int restaurantId, [FromQuery] string? search = null, [FromQuery] string? category = null)
     {
         var query = _context.FoodItems
+            .AsNoTracking()
             .Where(x => x.RestaurantId == restaurantId && x.IsAvailable);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var term = search.Trim().ToLower();
-            query = query.Where(x => x.Name.ToLower().Contains(term));
+            var term = $"%{search.Trim()}%";
+            query = query.Where(x => EF.Functions.Like(x.Name, term));
         }
 
         if (!string.IsNullOrWhiteSpace(category))
         {
-            var cat = category.Trim().ToLower();
-            query = query.Where(x => x.Category.ToLower() == cat);
+            var cat = category.Trim();
+            query = query.Where(x => x.Category == cat);
         }
 
         var items = await query

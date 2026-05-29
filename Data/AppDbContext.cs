@@ -26,6 +26,20 @@ namespace SecureCloudEats.Api.Data
                 .HasIndex(x => x.Email)
                 .IsUnique();
 
+            modelBuilder.Entity<Restaurant>()
+                .HasIndex(x => new { x.IsActive, x.Name });
+
+            modelBuilder.Entity<FoodItem>()
+                .HasIndex(x => new { x.RestaurantId, x.IsAvailable, x.Name });
+
+            modelBuilder.Entity<Order>()
+                .HasIndex(x => new { x.UserId, x.CreatedAtUtc });
+
+            modelBuilder.Entity<Order>()
+                .HasIndex(x => x.RazorpayPaymentId)
+                .IsUnique()
+                .HasFilter("[RazorpayPaymentId] IS NOT NULL");
+
             modelBuilder.Entity<FoodItem>()
                 .Property(x => x.Price)
                 .HasColumnType("decimal(18,2)");
